@@ -1,4 +1,4 @@
-const CACHE_NAME = "facility-pro-v23";
+const CACHE_NAME = "facility-pro-v27";
 
 const STATIC_ASSETS = [
   "./",

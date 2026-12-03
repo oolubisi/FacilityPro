@@ -1098,8 +1098,8 @@ function renderSettingsShortcuts() {
     ${
       window.localApi
         ? `<div class="desktop-form-card">
-      <h3 style="margin:0 0 8px; font-size:15px;">Transaction Lock</h3>
-      <p style="margin:0 0 12px; font-size:12px; color:var(--muted);">Petty Cash, Service Charge and Energy ledger entries lock 72 hours after they're created. Unlock them here with the admin code to edit or delete older entries, then lock them back when you're done.</p>
+      <h3 style="margin:0 0 8px; font-size:15px;">Admin Code &amp; Transaction Lock</h3>
+      <p style="margin:0 0 12px; font-size:12px; color:var(--muted);">The admin code is the one unlock code for the whole app. It unlocks protected apartment details (type, rent, deposit, meter no, weight) in the apartment edit form, and the ledger entries below. Petty Cash, Service Charge and Energy ledger entries lock 72 hours after they're created. Unlock them here to edit or delete older entries, then lock them back when you're done.</p>
       <div id="desktop-lock-status-row" style="margin-bottom:12px;"></div>
       <div id="desktop-lock-action-row"></div>
       <hr style="margin:16px 0; border:0; border-top:1px solid var(--border);">
@@ -1116,6 +1116,24 @@ function renderSettingsShortcuts() {
         <button class="action-btn" id="desktop-save-admin-code-btn" style="width:auto; white-space:nowrap;">Save</button>
       </div>
       <small style="display:block; color:#888; margin-top:6px;">${appSettings.transactionsAdminCode ? "A code is set. Confirm it above to change it." : "No code set yet — set one before you can unlock transactions."}</small>
+      <div id="desktop-recovery-key-box"></div>
+      ${
+        appSettings.transactionsAdminCode
+          ? `<details style="margin-top:14px;">
+        <summary style="cursor:pointer; font-size:12px; font-weight:800;">Forgot the admin code?</summary>
+        ${
+          appSettings.adminRecoveryHash
+            ? `<p style="margin:8px 0; font-size:12px; color:var(--muted);">Enter the recovery key you saved when the code was set, and choose a new code. The key works once; you'll get a new one.</p>
+        <input type="text" id="desktop-recovery-key-input" placeholder="XXXX-XXXX-XXXX-XXXX" autocomplete="off" spellcheck="false" style="margin-bottom:8px; text-transform:uppercase; font-family:monospace;" />
+        <div style="display:flex; gap:8px; align-items:center;">
+          <input type="password" id="desktop-recovery-new-code-input" placeholder="New admin code" style="flex:1;" />
+          <button class="action-btn" id="desktop-recovery-reset-btn" style="width:auto; white-space:nowrap;">Reset Code</button>
+        </div>`
+            : `<p style="margin:8px 0; font-size:12px; color:var(--muted);">There's no recovery key for the current code; it was set before recovery keys existed. Change the code above (using the current code) to get one.</p>`
+        }
+      </details>`
+          : ""
+      }
     </div>`
         : ""
     }
@@ -1216,13 +1234,78 @@ function renderSettingsShortcuts() {
       const result = await callApi("setTransactionsAdminCode", payload);
       if (result && result.status === "success") {
         appSettings.transactionsAdminCode = code;
+        if (result.recoveryKey) appSettings.adminRecoveryHash = "set";
         showToast("Admin code saved.", "success");
         renderSettingsShortcuts();
+        showAdminRecoveryKey(result.recoveryKey);
       } else {
         showToast((result && result.message) || "Could not save the code.", "error");
       }
     });
   }
+
+  const recoveryResetBtn = document.getElementById("desktop-recovery-reset-btn");
+  if (recoveryResetBtn) {
+    recoveryResetBtn.addEventListener("click", async () => {
+      const keyInput = document.getElementById("desktop-recovery-key-input");
+      const newCodeInput = document.getElementById("desktop-recovery-new-code-input");
+      const recoveryKey = (keyInput.value || "").trim();
+      const newCode = (newCodeInput.value || "").trim();
+      if (!recoveryKey || !newCode) {
+        showToast("Enter the recovery key and a new code.", "warning");
+        return;
+      }
+      recoveryResetBtn.disabled = true;
+      const result = await callApi("resetAdminCodeWithRecoveryKey", { recoveryKey, newCode });
+      recoveryResetBtn.disabled = false;
+      if (result && result.status === "success") {
+        appSettings.transactionsAdminCode = newCode;
+        appSettings.transactionsUnlocked = false;
+        appSettings.adminRecoveryHash = "set";
+        showToast("Admin code reset.", "success");
+        renderSettingsShortcuts();
+        showAdminRecoveryKey(result.recoveryKey);
+      } else {
+        showToast((result && result.message) || "Could not reset the code.", "error");
+      }
+    });
+  }
+}
+
+// [FEATURE] Shows a freshly issued admin recovery key once, right after
+// the code is set, changed or reset. Only a hash is stored, so this is
+// the only time the key can ever be seen; the box stays until the
+// person confirms they've saved it.
+function showAdminRecoveryKey(recoveryKey) {
+  const box = document.getElementById("desktop-recovery-key-box");
+  if (!box || !recoveryKey) return;
+  box.innerHTML = `
+    <div style="margin-top:12px; padding:12px; border:2px solid var(--warning, #e8890c); border-radius:8px; background:#fff8ec;">
+      <div style="font-size:12px; font-weight:900; text-transform:uppercase; margin-bottom:6px;"><i class="fas fa-key"></i> Save your recovery key</div>
+      <div style="font-size:12px; margin-bottom:8px;">If you forget the admin code, this key lets you set a new one. Write it down or store it somewhere safe. <strong>It won't be shown again</strong>, and any older key no longer works.</div>
+      <div style="display:flex; gap:8px; align-items:center; flex-wrap:wrap;">
+        <code id="desktop-recovery-key-value" style="font-size:18px; font-weight:800; letter-spacing:1px; padding:6px 10px; background:#fff; border:1px solid var(--border); border-radius:6px; user-select:all;">${escapeHtml(recoveryKey)}</code>
+        <button class="action-btn" id="desktop-recovery-copy-btn" style="width:auto; margin:0;"><i class="fas fa-copy"></i> Copy</button>
+        <button class="action-btn" id="desktop-recovery-done-btn" style="width:auto; margin:0; background:#6c757d;">I've saved it</button>
+      </div>
+    </div>`;
+  document.getElementById("desktop-recovery-copy-btn").addEventListener("click", async () => {
+    try {
+      await navigator.clipboard.writeText(recoveryKey);
+      showToast("Recovery key copied.", "success");
+    } catch (err) {
+      const range = document.createRange();
+      range.selectNodeContents(document.getElementById("desktop-recovery-key-value"));
+      const sel = window.getSelection();
+      sel.removeAllRanges();
+      sel.addRange(range);
+      showToast("Press Ctrl+C to copy the selected key.", "info");
+    }
+  });
+  document.getElementById("desktop-recovery-done-btn").addEventListener("click", () => {
+    box.innerHTML = "";
+  });
+  box.scrollIntoView({ behavior: "smooth", block: "center" });
 }
 
 // [FEATURE] Status + Unlock/Lock button for "Transaction Lock" in

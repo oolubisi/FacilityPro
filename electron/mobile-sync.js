@@ -105,7 +105,20 @@ async function syncMobileSnapshot() {
     SNAPSHOT_COLLECTIONS.forEach((name) => {
       writeJsonFile(folder, name, db.getCollection(name));
     });
-    writeJsonFile(folder, 'Settings', db.getCollection('Settings'));
+    // [SECURITY FIX] This used to write the whole Settings record to
+    // Drive, which includes the admin code (transactionsAdminCode) in
+    // plain text, plus this machine's local folder paths. Neither
+    // Code.gs (which serves only the estate-identity fields to mobile)
+    // nor importFromSyncFolder (which imports only those same fields)
+    // ever reads anything else from this file, so nothing else belongs
+    // in it. The admin code now gates apartment details and old ledger
+    // entries app-wide, so it must stay on this machine.
+    const allSettings = db.getCollection('Settings');
+    const exportedSettings = {};
+    IMPORTABLE_SETTINGS_FIELDS.forEach((key) => {
+      if (allSettings[key] !== undefined) exportedSettings[key] = allSettings[key];
+    });
+    writeJsonFile(folder, 'Settings', exportedSettings);
     writeJsonFile(folder, 'manifest', { generatedAt, collections: SNAPSHOT_COLLECTIONS });
   } catch (err) {
     const result = {

@@ -471,11 +471,19 @@ async function openModal(type, editData = null) {
     body.innerHTML = `
       <div class="form-grid-3">
         <div class="form-field"><label ${lbl}>Tenant Name</label><input id="f_tenant" value="${escapeHtml(editData.tenant || editData.Tenant || "")}" ${ls}></div>
-        <div class="form-field"><label ${lbl}>Apartment Type</label><input id="f_type" value="${escapeHtml(editData.type || editData.Type || "Standard")}" disabled ${ls}></div>
-        <div class="form-field"><label ${lbl}>Current Rent (₦)</label><input id="f_rent" type="text" inputmode="numeric" placeholder="Annual rent amount" oninput="maskCurrencyInput(this)" value="${(editData.rent || editData.Rent) ? formatMoney(editData.rent || editData.Rent) : ""}" ${ls}></div>
-        <div class="form-field"><label ${lbl}>Service Charge Deposit (₦)</label><input id="f_deposit" type="text" inputmode="numeric" placeholder="Service charge deposit amount" oninput="maskCurrencyInput(this)" value="${(editData.serviceChargeDeposit || editData.ServiceChargeDeposit) ? formatMoney(editData.serviceChargeDeposit || editData.ServiceChargeDeposit) : ""}" ${ls}></div>
-        <div class="form-field"><label ${lbl}>Meter No</label><input id="f_meter" value="${escapeHtml(suggestedMeterNo)}" disabled ${ls}></div>
-        <div class="form-field"><label ${lbl}>Service Charge Weight <span style="font-weight:600; color:var(--muted);">(Studio 1 : 1-Bed 1.25 : 2-Bed 1.5, edited on the backend)</span></label><input id="f_weight" type="number" min="0" step="0.1" value="${escapeHtml(String(suggestedWeight))}" disabled ${ls}></div>
+        <div class="form-field"><label ${lbl}>Apartment Type</label><input id="f_type" data-apt-protected="1" value="${escapeHtml(editData.type || editData.Type || "Standard")}" disabled ${ls}></div>
+        <div class="form-field"><label ${lbl}>Current Rent (₦)</label><input id="f_rent" data-apt-protected="1" disabled type="text" inputmode="numeric" placeholder="Annual rent amount" oninput="maskCurrencyInput(this)" value="${(editData.rent || editData.Rent) ? formatMoney(editData.rent || editData.Rent) : ""}" ${ls}></div>
+        <div class="form-field"><label ${lbl}>Service Charge Deposit (₦)</label><input id="f_deposit" data-apt-protected="1" disabled type="text" inputmode="numeric" placeholder="Service charge deposit amount" oninput="maskCurrencyInput(this)" value="${(editData.serviceChargeDeposit || editData.ServiceChargeDeposit) ? formatMoney(editData.serviceChargeDeposit || editData.ServiceChargeDeposit) : ""}" ${ls}></div>
+        <div class="form-field"><label ${lbl}>Meter No</label><input id="f_meter" data-apt-protected="1" value="${escapeHtml(suggestedMeterNo)}" disabled ${ls}></div>
+        <div class="form-field"><label ${lbl}>Service Charge Weight <span style="font-weight:600; color:var(--muted);">(default: Studio 1 : 1-Bed 1.25 : 2-Bed 1.5)</span></label><input id="f_weight" data-apt-protected="1" type="number" min="0" step="0.05" value="${escapeHtml(String(suggestedWeight))}" disabled ${ls}></div>
+        ${window.isMobileReadOnly ? "" : `
+        <div class="form-field span-3" id="aptLockBar" style="display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 10px; border:1px dashed var(--border); border-radius:8px;">
+          <i id="aptLockIcon" class="fas fa-lock" style="color:var(--muted);"></i>
+          <span id="aptLockText" style="font-size:12px; font-weight:700; color:var(--muted);">Type, rent, deposit, meter no and weight are locked.</span>
+          <input id="aptUnlockCode" type="password" autocomplete="off" placeholder="Admin code" style="max-width:170px;" ${ls}>
+          <button type="button" id="aptUnlockBtn" class="action-btn" style="width:auto; margin:0;">Unlock</button>
+          <span id="aptUnlockMsg" style="font-size:12px; font-weight:700;"></span>
+        </div>`}
         <div class="form-field">
           <label ${lbl}>Status State</label>
           <select id="f_status" ${ls}>
@@ -502,10 +510,10 @@ async function openModal(type, editData = null) {
       populateModalInlineImageGalleryPreviews("aptPreviews");
     document.getElementById("cameraInput").onchange = (e) =>
       processIncomingMultiAttachments(e.target.files, "aptPreviews");
-    // Weight field stays disabled/backend-set as before, but its
-    // displayed suggestion still updates when Status changes, so
-    // switching a unit to/from Airbnb doesn't leave a stale ratio
-    // sitting on screen.
+    wireApartmentFieldLock();
+    // The weight's displayed suggestion still updates when Status
+    // changes (unless a custom weight is set), so switching a unit
+    // to/from Airbnb doesn't leave a stale ratio on screen.
     document.getElementById("f_status").addEventListener("change", (e) => {
       const weightInput = document.getElementById("f_weight");
       if (weightInput && !(editData.weight || editData.Weight)) {
@@ -2497,3 +2505,83 @@ function closeModal() {
 }
 
 // ─────────────────────────────────────────────
+
+// ─────────────────────────────────────────────
+// § APARTMENT FIELD LOCK
+// ─────────────────────────────────────────────
+// Apartment Type, Rent, Service Charge Deposit, Meter No and Service
+// Charge Weight open locked in the edit form so they can't be changed
+// by a stray keystroke. They unlock with the app's single admin code —
+// the same one set under Settings → Transaction Lock — and only for the
+// form that's open; reopening it locks them again.
+//
+// The code is checked by the desktop backend (verifyAdminCode in
+// electron/local-api.js), so it never has to be held or compared here.
+// This replaces a first version that kept its own separate code in this
+// browser's localStorage; any hash that version left behind is removed
+// below so there's only ever one code in the app.
+try {
+  localStorage.removeItem("facility_pro_apt_unlock_hash");
+} catch (err) {
+  /* storage unavailable — nothing to clean up */
+}
+
+function wireApartmentFieldLock() {
+  const btn = document.getElementById("aptUnlockBtn");
+  const input = document.getElementById("aptUnlockCode");
+  const msg = document.getElementById("aptUnlockMsg");
+  if (!btn || !input) return;
+
+  const showMessage = (text, ok) => {
+    if (!msg) return;
+    msg.textContent = text;
+    msg.style.color = ok ? "var(--success)" : "var(--danger)";
+  };
+
+  const unlockFields = () => {
+    document.querySelectorAll('[data-apt-protected="1"]').forEach((el) => {
+      el.disabled = false;
+    });
+    const icon = document.getElementById("aptLockIcon");
+    const text = document.getElementById("aptLockText");
+    if (icon) {
+      icon.className = "fas fa-lock-open";
+      icon.style.color = "var(--success)";
+    }
+    if (text) text.textContent = "Unlocked for this edit. Reopening the form locks them again.";
+    input.style.display = "none";
+    btn.style.display = "none";
+    showMessage("", true);
+  };
+
+  const attemptUnlock = async () => {
+    const code = input.value.trim();
+    if (!code) {
+      showMessage("Enter the admin code.", false);
+      return;
+    }
+    btn.disabled = true;
+    try {
+      const result = await callApi("verifyAdminCode", { code: code });
+      if (result && result.status === "success") {
+        unlockFields();
+      } else {
+        input.value = "";
+        showMessage((result && result.message) || "Couldn't check the code.", false);
+        input.focus();
+      }
+    } catch (err) {
+      showMessage("Couldn't check the code.", false);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  btn.addEventListener("click", attemptUnlock);
+  input.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      attemptUnlock();
+    }
+  });
+}

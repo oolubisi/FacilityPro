@@ -31,6 +31,7 @@
 const db = require('./db');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 // [SIMPLIFICATION] No login, no PINs, no sessions — stripped out for
 // now rather than ported. The PIN/role/session system existed to
@@ -1455,6 +1456,8 @@ const DEFAULT_SETTINGS = {
   logoUrl: '', mainFolder: 'FacilityPro_Attachments',
   // [FEATURE] Transaction Lock — see unlockTransactions/lockTransactions.
   transactionsAdminCode: '', transactionsUnlocked: false, transactionsUnlockedAt: '',
+  // [FEATURE] Admin code recovery — see resetAdminCodeWithRecoveryKey.
+  adminRecoveryHash: '',
 };
 
 function getSettings() {
@@ -1481,8 +1484,67 @@ function setTransactionsAdminCode(data) {
     }
   }
   settings.transactionsAdminCode = code;
+  const recoveryKey = issueAdminRecoveryKey(settings);
   db.persist();
-  return { status: 'success' };
+  return { status: 'success', recoveryKey };
+}
+
+// ─────────────────────────────────────────────
+// § ADMIN CODE RECOVERY
+// ─────────────────────────────────────────────
+// Every time the admin code is set or changed, a fresh recovery key is
+// generated and returned once for the person to write down. Only its
+// SHA-256 hash is kept (Settings.adminRecoveryHash), so the key can't be
+// read back out of the data file. Entering it lets you set a new admin
+// code without knowing the old one; doing so issues a new key and
+// retires the old one, so each key works exactly once.
+//
+// 16 characters from a 32-symbol alphabet is 80 bits — far beyond any
+// guessing at a keyboard, so no attempt limit is needed. Ambiguous
+// characters (0/O, 1/I/L) are left out so a handwritten copy reads back
+// reliably, and dashes, spaces and letter case are ignored on entry.
+const RECOVERY_KEY_ALPHABET = 'ABCDEFGHJKMNPQRSTUVWXYZ23456789';
+
+function normalizeRecoveryKey(key) {
+  return String(key || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+}
+
+function hashRecoveryKey(key) {
+  return crypto.createHash('sha256').update('facility-pro-admin-recovery:' + normalizeRecoveryKey(key)).digest('hex');
+}
+
+function issueAdminRecoveryKey(settings) {
+  const bytes = crypto.randomBytes(16);
+  let raw = '';
+  for (let i = 0; i < 16; i++) raw += RECOVERY_KEY_ALPHABET[bytes[i] % RECOVERY_KEY_ALPHABET.length];
+  const key = raw.match(/.{4}/g).join('-');
+  settings.adminRecoveryHash = hashRecoveryKey(key);
+  return key;
+}
+
+function resetAdminCodeWithRecoveryKey(data) {
+  const settings = db.getCollection('Settings');
+  const storedHash = String(settings.adminRecoveryHash || '');
+  if (!storedHash) {
+    return { status: 'error', message: 'No recovery key exists for this code. It was set before recovery keys were added.' };
+  }
+  const newCode = String((data && data.newCode) || '').trim();
+  if (!newCode) return { status: 'error', message: 'Enter the new admin code.' };
+  const entered = normalizeRecoveryKey(data && data.recoveryKey);
+  if (entered.length !== 16) return { status: 'error', message: 'A recovery key is 16 characters, like ABCD-EFGH-JKMN-PQRS.' };
+
+  const a = Buffer.from(hashRecoveryKey(entered), 'hex');
+  const b = Buffer.from(storedHash, 'hex');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return { status: 'error', message: 'That recovery key is not correct.' };
+  }
+
+  settings.transactionsAdminCode = newCode;
+  // A reset should never leave old entries open behind someone's back.
+  settings.transactionsUnlocked = false;
+  const recoveryKey = issueAdminRecoveryKey(settings);
+  db.persist();
+  return { status: 'success', recoveryKey };
 }
 
 function unlockTransactions(data) {
@@ -1495,6 +1557,23 @@ function unlockTransactions(data) {
   settings.transactionsUnlockedAt = new Date().toISOString();
   db.persist();
   return { status: 'success', unlockedAt: settings.transactionsUnlockedAt };
+}
+
+// [FEATURE] App-wide admin code check. The Transaction Lock's admin
+// code is the one unlock code for the whole app: besides unlocking old
+// ledger entries, it now unlocks protected apartment fields (type,
+// meter number, weight, rent, deposit) in the edit form. This only
+// answers "is this the right code?" — it changes nothing, so a correct
+// code here does NOT unlock transactions. Checked here, in the main
+// process, so the renderer never needs the code itself.
+function verifyAdminCode(data) {
+  const configured = String(db.getCollection('Settings').transactionsAdminCode || '').trim();
+  if (!configured) {
+    return { status: 'error', code: 'NO_ADMIN_CODE', message: 'No admin code has been set yet — set one in Settings → Transaction Lock.' };
+  }
+  const entered = String((data && data.code) || '').trim();
+  if (!entered || entered !== configured) return { status: 'error', message: 'Incorrect admin code.' };
+  return { status: 'success' };
 }
 
 // No code required to lock back — re-locking should always be easy;
@@ -1526,6 +1605,10 @@ function saveSettings(data) {
     // below) — managed by its own dedicated controls in Settings, not
     // this general form, so a save here must not reset or wipe them.
     'transactionsAdminCode', 'transactionsUnlocked', 'transactionsUnlockedAt',
+    // [FEATURE] Admin code recovery key (hash only). Without this a
+    // general Settings save would silently wipe it and leave the
+    // recovery key you wrote down useless.
+    'adminRecoveryHash',
   ];
   const preserved = {};
   PRESERVED_KEYS.forEach((key) => {
@@ -1783,6 +1866,8 @@ function handleAction(action, data, sessionToken) {
   if (action === 'setTransactionsAdminCode') return setTransactionsAdminCode(data);
   if (action === 'unlockTransactions') return unlockTransactions(data);
   if (action === 'lockTransactions') return lockTransactions();
+  if (action === 'verifyAdminCode') return verifyAdminCode(data);
+  if (action === 'resetAdminCodeWithRecoveryKey') return resetAdminCodeWithRecoveryKey(data);
   if (action === 'uploadImage') return uploadImage(data);
 
   if (action === 'getServiceChargeBudgets') return db.getCollection('ServiceChargeBudgets');
