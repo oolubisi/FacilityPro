@@ -247,6 +247,49 @@ ipcMain.handle("sync-mobile-snapshot", async () => {
 
 // [FEATURE] Lets the person choose where attachments are stored,
 // exposed via the Settings screen — see preload.js/desktop.js.
+// [FEATURE] Direct "Save as PDF" for reports. Going through the print
+// dialog meant whichever printer was picked decided the paper: Windows'
+// "Microsoft Print to PDF" forces every page onto one paper size, so a
+// report pack's landscape pages came out rotated sideways onto portrait
+// sheets (and as images, with no selectable text). printToPDF renders
+// the same print layout window.print() would, but with
+// preferCSSPageSize each page keeps the size its CSS asks for — so a
+// pack can mix portrait and landscape pages in one file — and the text
+// stays real text.
+//
+// The renderer fills #report-print-container first (the print
+// stylesheet hides the rest of the app), then calls this. The save box
+// comes first so cancelling it costs nothing.
+ipcMain.handle("save-report-pdf", async (event, { filename } = {}) => {
+  const win = BrowserWindow.fromWebContents(event.sender);
+  const baseName =
+    String(filename || "Facility_Report")
+      .replace(/[\\/:*?"<>|]+/g, "_")
+      .replace(/\s+/g, "_")
+      .slice(0, 150) || "Facility_Report";
+  const { canceled, filePath } = await dialog.showSaveDialog(win, {
+    title: "Save report as PDF",
+    defaultPath: path.join(app.getPath("documents"), baseName + ".pdf"),
+    filters: [{ name: "PDF", extensions: ["pdf"] }],
+  });
+  if (canceled || !filePath) return { status: "cancelled" };
+  try {
+    const pdf = await event.sender.printToPDF({
+      preferCSSPageSize: true,
+      printBackground: true,
+      pageSize: "A4",
+    });
+    fs.writeFileSync(filePath, pdf);
+    shell.openPath(filePath);
+    return { status: "success", path: filePath };
+  } catch (err) {
+    return {
+      status: "error",
+      message: "Could not save the PDF: " + String(err && err.message ? err.message : err),
+    };
+  }
+});
+
 ipcMain.handle("select-attachments-folder", async () => {
   const result = await dialog.showOpenDialog({ properties: ["openDirectory", "createDirectory"] });
   if (result.canceled || !result.filePaths[0]) return { status: "cancelled" };

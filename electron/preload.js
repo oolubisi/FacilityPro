@@ -39,4 +39,7 @@ contextBridge.exposeInMainWorld("localApi", {
   // import-drive-sync-snapshot handler / mobile-sync.js's
   // importFromSyncFolder().
   importDriveSyncSnapshot: () => ipcRenderer.invoke("import-drive-sync-snapshot"),
+  // [FEATURE] Saves whatever is in #report-print-container straight to
+  // a PDF file, no print dialog — see main.js's save-report-pdf handler.
+  saveReportPdf: (filename) => ipcRenderer.invoke("save-report-pdf", { filename }),
 });

@@ -296,6 +296,90 @@ function deleteReportGroup(groupId) {
   saveReportGroups(getReportGroups().filter((g) => g.id !== groupId));
 }
 
+// ─────────────────────────────────────────────
+// § PAPER ORIENTATION
+// ─────────────────────────────────────────────
+// [FEATURE] Every report can be printed portrait or landscape, chosen
+// per report: a "Paper" selector under a single report's parameters,
+// and one per report inside each Report Group, so a pack can mix both
+// (e.g. Service Charge — Overall landscape, the rest portrait).
+//
+// A pack is one print job, so mixing orientations relies on CSS named
+// pages: each pack section carries an fp-orient-portrait or
+// fp-orient-landscape class, and styles.css maps those to
+// `@page fp-portrait` / `@page fp-landscape`. Chromium (which Electron
+// uses) starts a new sheet with the right size and layout width
+// whenever that changes. The pack's outer wrapper takes the first
+// section's orientation so the estate header shares that first page
+// rather than printing on a page of its own.
+//
+// A report's own default (what it prints as if nobody changes it) is
+// whatever it sets in window.currentReportOrientation when generated;
+// REPORT_DEFAULT_ORIENTATION mirrors that for the selectors, which have
+// to show a value before anything is generated.
+const REPORT_DEFAULT_ORIENTATION = { sc_overall: "landscape" };
+
+function normalizeOrientation(value) {
+  return value === "landscape" ? "landscape" : value === "portrait" ? "portrait" : "";
+}
+
+function getReportDefaultOrientation(key) {
+  return REPORT_DEFAULT_ORIENTATION[key] || "portrait";
+}
+
+// What a group will print a given report as. A choice saved on the
+// group wins; otherwise the report's own default.
+function getReportGroupOrientation(group, key) {
+  return (
+    normalizeOrientation(group && group.orientations && group.orientations[key]) ||
+    getReportDefaultOrientation(key)
+  );
+}
+
+function setReportGroupOrientation(groupId, key, value) {
+  const orientation = normalizeOrientation(value);
+  if (!orientation) return;
+  const group = getReportGroups().find((g) => g.id === groupId);
+  if (!group) return;
+  group.orientations = Object.assign({}, group.orientations, { [key]: orientation });
+  saveReportGroup(group);
+}
+
+// The orientation the current output should print in. Packs carry
+// their own per-section orientations; window.currentReportOrientation
+// then holds the first section's, which sets the default page.
+function getEffectiveReportOrientation() {
+  if (window.currentReportIsPack) return window.currentReportOrientation || "portrait";
+  const picker = document.getElementById("rep-orientation");
+  const chosen = normalizeOrientation(picker && picker.value);
+  return chosen || window.currentReportOrientation || "portrait";
+}
+
+// Drawn in its own strip just below the parameters frame (which every
+// layout redraws from scratch) so it appears for every report on both
+// the desktop and mobile report screens without touching either page.
+function renderReportOrientationPicker(layout) {
+  const paramsFrame = document.getElementById("rep-dynamic-parameters-frame");
+  if (!paramsFrame) return;
+  let frame = document.getElementById("rep-orientation-frame");
+  if (!frame) {
+    frame = document.createElement("div");
+    frame.id = "rep-orientation-frame";
+    frame.style.marginTop = "10px";
+    paramsFrame.insertAdjacentElement("afterend", frame);
+  }
+  if (!layout) {
+    frame.innerHTML = "";
+    return;
+  }
+  const current = getReportDefaultOrientation(layout);
+  frame.innerHTML = `<label>PAPER ORIENTATION</label>
+    <select id="rep-orientation" class="form-control">
+      <option value="portrait" ${current === "portrait" ? "selected" : ""}>Portrait</option>
+      <option value="landscape" ${current === "landscape" ? "selected" : ""}>Landscape</option>
+    </select>`;
+}
+
 // [FEATURE] Runs each report in the group through the exact same
 // compileReportPreview() dispatch a manually-run report uses — it
 // already knows how to build every layout, so nothing here duplicates
@@ -412,12 +496,30 @@ async function generateReportGroupPack(groupId, monthFromOverride, monthToOverri
   // one section. Awaiting each one in turn (one report fully finishes,
   // including its own internal awaits, before the next starts) is what
   // actually fixes it.
-  const capture = async (title, renderFn) => {
+  let firstOrientation = "";
+  const capture = async (title, key, renderFn) => {
     await renderFn();
     if (window.currentReportRawContent) {
+      // The group's saved choice wins; otherwise what the report itself
+      // just chose while rendering (its natural default).
+      const orientation =
+        normalizeOrientation(group.orientations && group.orientations[key]) ||
+        normalizeOrientation(window.currentReportOrientation) ||
+        "portrait";
+      if (!firstOrientation) firstOrientation = orientation;
+      // [BUG FIX] Reports built with generateTitleBar (Executive KPI
+      // Dashboard, Occupancy, PM Schedule, Asset Register…) already
+      // open with their own title and run date. Adding the pack's
+      // heading on top printed the title twice, the extra one undated
+      // with its own rule underneath. Only add it for reports that
+      // don't title themselves.
+      const hasOwnTitle = window.currentReportRawContent.includes('data-fp-title-bar="1"');
+      const packHeading = hasOwnTitle
+        ? ""
+        : `<h2 style="font-size:18px; font-weight:900; text-transform:uppercase; border-bottom:2px solid #000; padding-bottom:8px; margin:0 0 14px 0;">${escapeHtml(title)}</h2>`;
       sections.push(`
-        <section style="page-break-after:always;">
-          <h2 style="font-size:18px; font-weight:900; text-transform:uppercase; border-bottom:2px solid #000; padding-bottom:8px; margin:0 0 14px 0;">${escapeHtml(title)}</h2>
+        <section class="fp-orient-${orientation}" style="page-break-after:always;">
+          ${packHeading}
           ${window.currentReportRawContent}
         </section>`);
     }
@@ -430,7 +532,7 @@ async function generateReportGroupPack(groupId, monthFromOverride, monthToOverri
       skipped.push(entry.label);
       continue;
     }
-    await capture(entry.label, async () => {
+    await capture(entry.label, key, async () => {
       setReportSelection(entry.profile, key, {});
       autoFillReportParameters(key, monthFromOverride, monthToOverride, yearOverride);
       await compileReportPreview();
@@ -444,11 +546,11 @@ async function generateReportGroupPack(groupId, monthFromOverride, monthToOverri
     return;
   }
 
-  const packHtml = `<div style="font-family:'Helvetica','Inter',sans-serif; color:#000; background:#fff; box-sizing:border-box; width:100%; max-width:900px; margin:0 auto; padding:0; line-height:1.4;">
+  const packHtml = `<div class="fp-report-root" style="font-family:'Helvetica','Inter',sans-serif; color:#000; background:#fff; box-sizing:border-box; width:100%; max-width:900px; margin:0 auto; padding:0; line-height:1.4;">
     ${sections.join("")}
   </div>`;
   const ref = generateReportRef("PACK");
-  const wrapped = wrapReportContent(packHtml, group.name, ref, false);
+  const wrapped = wrapReportContent(packHtml, group.name, ref, false, firstOrientation || "portrait");
   viewport.innerHTML = wrapped;
   const printContainer = document.getElementById("report-print-container");
   if (printContainer) printContainer.innerHTML = wrapped;
@@ -458,6 +560,8 @@ async function generateReportGroupPack(groupId, monthFromOverride, monthToOverri
   window.currentReportShowTitleLine = false;
   window.currentReportRef = ref;
   window.currentReportRawContent = packHtml;
+  window.currentReportOrientation = firstOrientation || "portrait";
+  window.currentReportIsPack = true;
   setOnscreenPreviewCardDisplay("block");
   showToast(
     skipped.length > 0
@@ -503,6 +607,23 @@ function renderReportGroupsList() {
       const generateOnclick = isYearly
         ? `generateReportGroupPack('${escapeHtml(g.id)}', undefined, undefined, document.getElementById('${escapeHtml(periodInputId)}').value)`
         : `generateReportGroupPack('${escapeHtml(g.id)}', document.getElementById('${escapeHtml(fromInputId)}').value, document.getElementById('${escapeHtml(toInputId)}').value)`;
+      // [FEATURE] One paper-orientation selector per report in the
+      // group, saved on the group as soon as it changes. Reports a pack
+      // skips (they need a specific apartment) aren't listed.
+      const orientationChips = g.reportKeys
+        .map((key) => {
+          const entry = ALL_REPORTS_FLAT.find((r) => r.key === key);
+          if (!entry || REPORTS_REQUIRING_MANUAL_UNIT.includes(key)) return "";
+          const o = getReportGroupOrientation(g, key);
+          return `<label style="display:inline-flex; align-items:center; gap:5px; font-size:11px; font-weight:700; border:1px solid #ddd; border-radius:6px; padding:3px 6px; background:#fafafa;">
+            ${escapeHtml(entry.label)}
+            <select onchange="setReportGroupOrientation('${escapeHtml(g.id)}', '${escapeHtml(key)}', this.value)" title="Paper orientation for ${escapeHtml(entry.label)}" style="font-size:11px; padding:2px 4px; width:auto; margin:0;">
+              <option value="portrait" ${o === "portrait" ? "selected" : ""}>Portrait</option>
+              <option value="landscape" ${o === "landscape" ? "selected" : ""}>Landscape</option>
+            </select>
+          </label>`;
+        })
+        .join("");
       return `<div style="display:flex; justify-content:space-between; align-items:center; padding:10px 0; border-bottom:1px solid #eee; gap:10px; flex-wrap:wrap;">
         <div>
           <strong style="font-size:13px;">${escapeHtml(g.name)}</strong>
@@ -514,6 +635,7 @@ function renderReportGroupsList() {
           <button type="button" onclick="editReportGroup('${escapeHtml(g.id)}')" style="background:var(--text, #333); color:#fff; border:0; border-radius:6px; padding:6px 10px; font-size:12px; font-weight:700; cursor:pointer;">Edit</button>
           <button type="button" onclick="deleteReportGroupConfirm('${escapeHtml(g.id)}')" style="background:#fdecea; color:#dc3545; border:0; border-radius:6px; padding:6px 10px; font-size:12px; font-weight:700; cursor:pointer;">Delete</button>
         </div>
+        ${orientationChips ? `<div style="flex-basis:100%; display:flex; flex-wrap:wrap; gap:6px; align-items:center;"><span style="font-size:11px; color:#666; font-weight:700;">PAPER:</span>${orientationChips}</div>` : ""}
       </div>`;
     })
     .join("");
@@ -648,6 +770,7 @@ function handleReportLayoutSwitch() {
   const layout = document.getElementById("rep-layout-selector").value;
   const paramsFrame = document.getElementById("rep-dynamic-parameters-frame");
   paramsFrame.innerHTML = "";
+  renderReportOrientationPicker(layout);
   if (layout === "detailed_profile") {
     paramsFrame.innerHTML = `
       <label>SELECT APARTMENT UNIT</label><select id="rep-param-unit" class="form-control"></select>
@@ -950,9 +1073,12 @@ async function runReportAction(buttonIds, loadingLabel, workFn) {
   }
 }
 
+// data-fp-title-bar marks a report that carries its own dated title, so
+// a report pack knows not to add its own (undated) one on top — see
+// capture() in generateReportGroupPack.
 function generateTitleBar(titleText) {
   return `
-    <div style="border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:15px; display:flex; justify-content:space-between; align-items:flex-end; page-break-inside:avoid; page-break-after:avoid;">
+    <div data-fp-title-bar="1" style="border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:15px; display:flex; justify-content:space-between; align-items:flex-end; page-break-inside:avoid; page-break-after:avoid;">
       <h2 style="margin:0; font-size:18px; font-weight:900; text-transform:uppercase;">${escapeHtml(titleText)}</h2>
       <div style="text-align:right; font-size:12px;"><p style="margin:0; color:#555;">RUN DATE:</p><p style="margin:2px 0 0 0; font-weight:bold;">${new Date().toLocaleDateString("en-GB")}</p></div>
     </div>`;
@@ -969,6 +1095,7 @@ async function compileReportPreview() {
   // Overall) would silently inherit "landscape" left over from a
   // previous report generated earlier in the same session.
   window.currentReportOrientation = "portrait";
+  window.currentReportIsPack = false;
 
   if (layout === "apt_custom_print") {
     generateApartmentManifestReport();
@@ -1585,7 +1712,7 @@ async function compileReportPreview() {
         </tr></thead>
         <tbody>`;
 
-    out += `<div style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px;">
+    out += `<div class="fp-keep-together" style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px;">
       <h3 style="font-size:13px; font-weight:900; text-transform:uppercase; margin:0 0 12px 0; border-bottom:1px solid #ccc; padding-bottom:4px;">Period Breakdown — ${periodLabel}</h3>
       ${breakdownTableHeader}
           ${(() => {
@@ -1613,7 +1740,7 @@ async function compileReportPreview() {
         </tbody>
       </table>
     </div>
-    <div style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px;">
+    <div class="fp-keep-together" style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px;">
       <h3 style="font-size:13px; font-weight:900; text-transform:uppercase; margin:0 0 12px 0; border-bottom:1px solid #ccc; padding-bottom:4px;">Energy &amp; Inventory — ${periodLabel}</h3>
       ${breakdownTableHeader}
           ${(() => {
@@ -1692,7 +1819,7 @@ async function compileReportPreview() {
         })
         .join("");
 
-      return `<div style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px; page-break-inside:avoid;">
+      return `<div class="fp-keep-together" style="background:#fff; border:2px solid #000; border-radius:12px; padding:16px; margin-top:12px; page-break-inside:avoid;">
         <h3 style="font-size:13px; font-weight:900; text-transform:uppercase; margin:0 0 12px 0; border-bottom:1px solid #ccc; padding-bottom:4px;">Monthly Totals</h3>
         <table style="width:189mm; border-collapse:collapse; font-size:12px; border:1px solid #000;">
           <thead>
@@ -3846,7 +3973,7 @@ async function downloadCurrentReportPDF() {
     // re-wraps the content separately from the preview. Now reads the
     // same flag each report function sets alongside currentReportTitle.
     window.currentReportShowTitleLine !== false,
-    window.currentReportOrientation || "portrait",
+    getEffectiveReportOrientation(),
   );
   });
 }
@@ -3881,7 +4008,7 @@ async function printCurrentReport() {
   }
   const originalTitle = document.title;
   document.title = window.currentReportFilename || "Facility_Report";
-  applyReportPrintOrientation(window.currentReportOrientation || "portrait");
+  applyReportPrintOrientation(getEffectiveReportOrientation());
   window.print();
   await new Promise((resolve) => {
     setTimeout(() => {

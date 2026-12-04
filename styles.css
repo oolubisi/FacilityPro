@@ -753,6 +753,17 @@ textarea:disabled {
     overflow-wrap: anywhere;
     word-break: break-word;
   }
+  /* [FEATURE] Blocks that should stay on one page (Executive KPI
+     Dashboard boxes). "avoid" is a preference, so a block taller than a
+     whole page still splits. More specific than the table rules above,
+     so it wins over their !important. */
+  #report-print-container .fp-keep-together,
+  #report-print-container .fp-keep-together table,
+  #report-print-container .fp-keep-together tbody,
+  #report-print-container .fp-keep-together thead {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
   #report-print-container h1,
   #report-print-container h2,
   #report-print-container h3,
@@ -762,6 +773,29 @@ textarea:disabled {
   @page {
     size: A4 portrait;
     margin: 10mm 10mm 12mm 10mm;
+  }
+  /* [FEATURE] Per-report paper orientation. Named pages let one print
+     job mix portrait and landscape sheets (a report pack); see
+     § PAPER ORIENTATION in Reports.js. */
+  @page fp-portrait {
+    size: A4 portrait;
+    margin: 10mm 10mm 12mm 10mm;
+  }
+  @page fp-landscape {
+    size: A4 landscape;
+    margin: 10mm 10mm 12mm 10mm;
+  }
+  .fp-orient-portrait {
+    page: fp-portrait;
+  }
+  .fp-orient-landscape {
+    page: fp-landscape;
+  }
+  /* The 900px cap suits the on-screen preview but would stop a
+     landscape page using its full width. Portrait pages are narrower
+     than 900px anyway, so lifting it in print changes nothing there. */
+  #report-print-container .fp-report-root {
+    max-width: none !important;
   }
 }
 

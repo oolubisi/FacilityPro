@@ -87,13 +87,22 @@ function generateStandardReportHeader(
     </div>`;
 }
 
+// `orientation`, when given, tags the wrapper with the matching named
+// print page (see § PAPER ORIENTATION in Reports.js and the @page rules
+// in styles.css). Left off for on-screen previews of single reports,
+// whose print orientation comes from the page-wide @page override.
 function wrapReportContent(
   contentHtml,
   reportTitle,
   reportRef = "",
   showTitleLine = true,
+  orientation = "",
 ) {
-  return `<div style="font-family: 'Helvetica', 'Arial', sans-serif; color: #000; background: #fff; width: 100%; max-width: 900px; margin: 0 auto; padding: 0; line-height: 1.4; box-sizing: border-box;">
+  const orientationClass =
+    orientation === "landscape" || orientation === "portrait"
+      ? ` class="fp-report-root fp-orient-${orientation}"`
+      : "";
+  return `<div${orientationClass} style="font-family: 'Helvetica', 'Arial', sans-serif; color: #000; background: #fff; width: 100%; max-width: 900px; margin: 0 auto; padding: 0; line-height: 1.4; box-sizing: border-box;">
     ${generateStandardReportHeader(reportTitle, reportRef, showTitleLine)}
     <div style="min-height: 500px;">${contentHtml}</div>
   </div>`;
@@ -125,6 +134,13 @@ function enableReportTablePagination(root) {
   if (!root || typeof root.querySelectorAll !== "function") return;
 
   root.querySelectorAll("table").forEach((table) => {
+    // [FEATURE] Tables inside a .fp-keep-together block (the Executive
+    // KPI Dashboard's boxes) are meant to stay on one page and only
+    // split when they're taller than a page. Making them flow — and
+    // switching off "avoid" on every box around them, below — is
+    // exactly what split the KPI Monthly Totals table, so leave them
+    // alone and let the print stylesheet keep them whole.
+    if (table.closest(".fp-keep-together")) return;
     table.classList.add("report-flow-table");
     table.style.pageBreakInside = "auto";
     table.style.breakInside = "auto";
@@ -224,6 +240,7 @@ async function compileAndDownloadUnifiedPDF(
       reportTitle,
       reportRef,
       showTitleLine,
+      orientation,
     );
     const sanitizedHtml = sanitizeHtmlForServer(rawHtml);
 
@@ -252,7 +269,7 @@ async function compileAndDownloadUnifiedPDF(
     // printViaSystemDialog below, which lists linked filenames at the
     // end of the printed document instead of silently dropping them.
     loadingScreen.remove();
-    printViaSystemDialog(sanitizedHtml, filename, attachmentUrls, orientation);
+    await printViaSystemDialog(sanitizedHtml, filename, attachmentUrls, orientation);
   } catch (err) {
     console.error("PDF Generation Failed:", err);
     showToast(err?.message || "PDF generation failed. Check connection.", "error");
@@ -279,7 +296,7 @@ async function compileAndDownloadUnifiedPDF(
 // trace, their filenames are listed at the end of the printed
 // document so it's clear something was linked even though it isn't
 // physically included — open and print those separately if needed.
-function printViaSystemDialog(sanitizedHtml, filename, attachmentUrls, orientation) {
+async function printViaSystemDialog(sanitizedHtml, filename, attachmentUrls, orientation) {
   const container = document.getElementById("report-print-container");
   if (!container) {
     showToast("Print container not found on this page.", "error");
@@ -310,9 +327,30 @@ function printViaSystemDialog(sanitizedHtml, filename, attachmentUrls, orientati
     document.head.appendChild(landscapeStyle);
   }
 
+  document.getElementById("pdf-loading-screen")?.remove();
+
+  // [FEATURE] On desktop, save the PDF directly instead of opening the
+  // print dialog. The dialog let the chosen printer decide the paper,
+  // and Windows' "Microsoft Print to PDF" puts every page on one size —
+  // landscape pages in a report pack came out turned sideways on
+  // portrait sheets. The desktop app's own PDF writer keeps each page's
+  // orientation. Mobile has no such writer, so it still uses the dialog.
+  if (window.localApi && typeof window.localApi.saveReportPdf === "function") {
+    try {
+      const result = await window.localApi.saveReportPdf(filename);
+      if (result && result.status === "success") {
+        showToast("PDF saved: " + result.path, "success");
+      } else if (result && result.status === "error") {
+        showToast(result.message || "Could not save the PDF.", "error");
+      }
+    } finally {
+      landscapeStyle?.remove();
+    }
+    return;
+  }
+
   const originalTitle = document.title;
   document.title = filename;
-  document.getElementById("pdf-loading-screen")?.remove();
   window.print();
   setTimeout(() => {
     document.title = originalTitle;

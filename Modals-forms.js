@@ -987,7 +987,13 @@ async function openModal(type, editData = null) {
         showToast("Select at least one report.", "error");
         return;
       }
+      // [BUG FIX] Spread the existing group first. Rebuilding it from
+      // just the fields on this form used to drop everything else the
+      // group carried: per-report paper orientations, and the
+      // `period: "year"` that makes "Yearly Executive Summary" show a
+      // year picker (editing it turned it into a monthly group).
       saveReportGroup({
+        ...(isEdit ? editData : {}),
         id: isEdit ? editData.id : "group-" + Date.now(),
         name,
         reportKeys: checked,
